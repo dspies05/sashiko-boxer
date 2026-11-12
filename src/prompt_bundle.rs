@@ -90,6 +90,15 @@ pub fn zephyr_severity_guide() -> &'static str {
         .expect("zephyr/severity.md must exist in prompt bundle")
 }
 
+/// Returns the compiled-in content of `boxer/severity.md`.
+pub fn boxer_severity_guide() -> &'static str {
+    PROMPT_BUNDLE_FILES
+        .iter()
+        .find(|(path, _)| *path == "boxer/severity.md")
+        .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
+        .expect("boxer/severity.md must exist in prompt bundle")
+}
+
 /// Returns the compiled-in severity guide for `project`.
 pub fn severity_guide(project: ProjectId) -> &'static str {
     match project {
@@ -98,6 +107,7 @@ pub fn severity_guide(project: ProjectId) -> &'static str {
         ProjectId::Gcc => gcc_severity_guide(),
         ProjectId::Qemu => qemu_severity_guide(),
         ProjectId::Zephyr => zephyr_severity_guide(),
+        ProjectId::Boxer => boxer_severity_guide(),
     }
 }
 
@@ -192,6 +202,14 @@ mod tests {
         let guide = gcc_severity_guide();
         assert!(guide.contains("# Severity Levels"));
         assert!(guide.contains("wrong-code"));
+    }
+
+    #[test]
+    fn test_boxer_severity_guide_not_empty() {
+        let guide = boxer_severity_guide();
+        assert!(guide.contains("# Severity Levels"));
+        assert!(guide.contains("container"));
+        assert_eq!(severity_guide(ProjectId::Boxer), guide);
     }
 
     #[test]

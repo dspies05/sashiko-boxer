@@ -3526,6 +3526,9 @@ impl Reviewer {
                                             crate::project::ProjectId::Zephyr => {
                                                 "sashiko:zephyr_patch_review"
                                             }
+                                            crate::project::ProjectId::Boxer => {
+                                                "sashiko:boxer_patch_review"
+                                            }
                                         };
                                         let discovery_db = ctx.db.with_bug_actor(
                                             ctx.settings.project.attribution(),

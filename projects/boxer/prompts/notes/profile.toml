@@ -1,0 +1,30 @@
+# Code notes profile for Boxer.
+# See designs/DESIGN_CODE_NOTES_ENGINE.md, section 3.
+
+[units]
+source = "component_map"
+
+[units.components]
+"boxer-cli-and-dockerfile" = ["src/boxer/"]
+"common" = ["src/common/"]
+"container-runtime" = ["src/libcontainer/"]
+"libboxer-core" = ["src/libboxer/*.c", "src/libboxer/*.h"]
+"public-headers" = ["lib_headers/"]
+"filesystem" = ["src/libboxer/fsutil/"]
+"hashing" = ["src/libboxer/hash/"]
+"intermediate-representation" = ["src/libboxer/ir/"]
+"layer-cache" = ["src/libboxer/layer_cache/"]
+
+[languages]
+skip = ["build/"]
+
+[languages.globs]
+c = ["**.c", "**.h"]
+other = ["**.l", "**.y"]
+
+[agenda]
+modules = ["universal", "lang/c", "domain/boxer"]
+
+[limits]
+component_lines = 15000
+unit_note_bytes = 16384

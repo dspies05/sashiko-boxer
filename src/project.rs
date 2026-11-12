@@ -42,6 +42,7 @@ pub enum ProjectId {
     Gcc,
     Qemu,
     Zephyr,
+    Boxer,
 }
 
 impl ProjectId {
@@ -54,6 +55,7 @@ impl ProjectId {
             ProjectId::Gcc => "gcc",
             ProjectId::Qemu => "qemu",
             ProjectId::Zephyr => "zephyr",
+            ProjectId::Boxer => "boxer",
         }
     }
 
@@ -65,13 +67,14 @@ impl ProjectId {
             ProjectId::Gcc => "GCC",
             ProjectId::Qemu => "QEMU",
             ProjectId::Zephyr => "Zephyr",
+            ProjectId::Boxer => "Boxer",
         }
     }
 
     /// The upstream development branch, independent of a fork's URL.
     pub fn mainline_branch(self) -> &'static str {
         match self {
-            ProjectId::Linux | ProjectId::Gcc | ProjectId::Qemu => "master",
+            ProjectId::Linux | ProjectId::Gcc | ProjectId::Qemu | ProjectId::Boxer => "master",
             ProjectId::Sashiko | ProjectId::Zephyr => "main",
         }
     }
@@ -93,6 +96,7 @@ impl ProjectId {
                     || url.contains("qemu/qemu")
             }
             ProjectId::Zephyr => url.contains("zephyrproject-rtos/zephyr"),
+            ProjectId::Boxer => url.contains("git.informatik.fh-nuernberg.de/tadicni96034/boxer"),
         }
     }
 
@@ -112,6 +116,7 @@ impl ProjectId {
             ProjectId::Gcc => "gcc",
             ProjectId::Qemu => "qemu",
             ProjectId::Zephyr => "zephyr",
+            ProjectId::Boxer => "boxer",
         }
     }
 
@@ -122,7 +127,11 @@ impl ProjectId {
     pub fn uses_maintainers(self) -> bool {
         match self {
             ProjectId::Linux => true,
-            ProjectId::Sashiko | ProjectId::Gcc | ProjectId::Qemu | ProjectId::Zephyr => false,
+            ProjectId::Sashiko
+            | ProjectId::Gcc
+            | ProjectId::Qemu
+            | ProjectId::Zephyr
+            | ProjectId::Boxer => false,
         }
     }
 
@@ -137,9 +146,11 @@ impl ProjectId {
             ProjectId::Linux => {
                 crate::authority::TrustedBots(&["lkp@intel.com", "*@syzkaller.appspotmail.com"])
             }
-            ProjectId::Sashiko | ProjectId::Gcc | ProjectId::Qemu | ProjectId::Zephyr => {
-                crate::authority::TrustedBots(&[])
-            }
+            ProjectId::Sashiko
+            | ProjectId::Gcc
+            | ProjectId::Qemu
+            | ProjectId::Zephyr
+            | ProjectId::Boxer => crate::authority::TrustedBots(&[]),
         }
     }
 
@@ -152,6 +163,7 @@ impl ProjectId {
             ProjectId::Gcc => "projects/gcc/mailing_lists.toml",
             ProjectId::Qemu => "projects/qemu/mailing_lists.toml",
             ProjectId::Zephyr => "projects/zephyr/mailing_lists.toml",
+            ProjectId::Boxer => "projects/boxer/mailing_lists.toml",
         }
     }
 
@@ -164,6 +176,7 @@ impl ProjectId {
             ProjectId::Gcc => "projects/gcc/bugs_access.toml",
             ProjectId::Qemu => "projects/qemu/bugs_access.toml",
             ProjectId::Zephyr => "projects/zephyr/bugs_access.toml",
+            ProjectId::Boxer => "projects/boxer/bugs_access.toml",
         }
     }
 
@@ -193,6 +206,10 @@ impl ProjectId {
             },
             ProjectId::Zephyr => Upstream {
                 url: "https://github.com/zephyrproject-rtos/zephyr.git",
+                seed: Seed::None,
+            },
+            ProjectId::Boxer => Upstream {
+                url: "https://git.informatik.fh-nuernberg.de/tadicni96034/boxer.git",
                 seed: Seed::None,
             },
         }
@@ -241,6 +258,7 @@ impl FromStr for ProjectId {
             "gcc" => Ok(ProjectId::Gcc),
             "qemu" => Ok(ProjectId::Qemu),
             "zephyr" => Ok(ProjectId::Zephyr),
+            "boxer" => Ok(ProjectId::Boxer),
             _ => Err(UnknownProject(s.to_string())),
         }
     }
@@ -280,6 +298,7 @@ impl ProjectId {
         ProjectId::Gcc,
         ProjectId::Qemu,
         ProjectId::Zephyr,
+        ProjectId::Boxer,
     ];
 }
 
@@ -315,10 +334,11 @@ mod tests {
                 | ProjectId::Sashiko
                 | ProjectId::Gcc
                 | ProjectId::Qemu
-                | ProjectId::Zephyr => {}
+                | ProjectId::Zephyr
+                | ProjectId::Boxer => {}
             }
         }
-        assert_eq!(ProjectId::ALL.len(), 5);
+        assert_eq!(ProjectId::ALL.len(), 6);
     }
 
     #[test]
@@ -336,6 +356,7 @@ mod tests {
         assert_eq!(ProjectId::Gcc.display_name(), "GCC");
         assert_eq!(ProjectId::Qemu.display_name(), "QEMU");
         assert_eq!(ProjectId::Zephyr.display_name(), "Zephyr");
+        assert_eq!(ProjectId::Boxer.display_name(), "Boxer");
     }
 
     #[test]
@@ -361,11 +382,26 @@ mod tests {
     }
 
     #[test]
+    fn boxer_uses_its_clone_as_master_upstream() {
+        assert_eq!(ProjectId::Boxer.mainline_branch(), "master");
+        assert_eq!(
+            ProjectId::Boxer.upstream().url,
+            "https://git.informatik.fh-nuernberg.de/tadicni96034/boxer.git"
+        );
+        assert!(
+            ProjectId::Boxer.matches_upstream_url(
+                "https://git.informatik.fh-nuernberg.de/tadicni96034/boxer.git"
+            )
+        );
+    }
+
+    #[test]
     fn test_parsing_is_forgiving_about_case_and_padding() {
         assert_eq!(ProjectId::from_str("Linux"), Ok(ProjectId::Linux));
         assert_eq!(ProjectId::from_str("  SASHIKO "), Ok(ProjectId::Sashiko));
         assert_eq!(ProjectId::from_str("QEMU"), Ok(ProjectId::Qemu));
         assert_eq!(ProjectId::from_str("Zephyr"), Ok(ProjectId::Zephyr));
+        assert_eq!(ProjectId::from_str("Boxer"), Ok(ProjectId::Boxer));
     }
 
     #[test]
@@ -395,6 +431,7 @@ mod tests {
         assert_eq!(ProjectId::Sashiko.prompt_dir(), "sashiko");
         assert_eq!(ProjectId::Qemu.prompt_dir(), "qemu");
         assert_eq!(ProjectId::Zephyr.prompt_dir(), "zephyr");
+        assert_eq!(ProjectId::Boxer.prompt_dir(), "boxer");
     }
 
     #[test]

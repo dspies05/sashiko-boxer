@@ -23,6 +23,7 @@ The Linux kernel is Sashiko's primary focus and most mature target (`--project l
 | **Sashiko** | `sashiko` | **Production** | [sashiko.sashiko.dev](https://sashiko.sashiko.dev) | Local review, GitHub pull requests, bug tracking |
 | **QEMU** | `qemu` | **Pilot** | None | Local review, mailing lists (self-hosted) |
 | **Zephyr RTOS** | `zephyr` | **Pilot** | None | Local review |
+| **Boxer** | `boxer` | **Pilot** | None | Local review |
 
 Compute infrastructure and LLM tokens for the public Sashiko instances are generously provided and funded by **Google**.
 
@@ -54,7 +55,7 @@ Gemini is used by default. For Claude, OpenAI-compatible endpoints, AWS Bedrock,
 
 ### 3. Review Your Patches
 
-Run `sashiko review` from inside your Linux kernel checkout (or pass `--project <gcc|qemu|zephyr|sashiko>` in another supported repository):
+Run `sashiko review` from inside your Linux kernel checkout (or pass `--project <gcc|qemu|zephyr|sashiko|boxer>` in another supported repository):
 
 ```bash
 # Review the latest Linux kernel commit
@@ -67,7 +68,7 @@ sashiko review --report-preexisting
 # Report only the one or two pre-existing bugs closely related to the change
 sashiko review --report-related-preexisting [--related-preexisting-min-severity high]
 
-# Review commits in another supported project (gcc, qemu, zephyr, sashiko)
+# Review commits in another supported project (gcc, qemu, zephyr, sashiko, boxer)
 sashiko review --project gcc
 
 # Continue a review cut short by a quota stop, a timeout or Ctrl-C
@@ -99,7 +100,7 @@ Based on manual sampling of Linux kernel reviews, the false-positive rate is und
 
 ### Multi-Stage Review Pipeline
 
-Sashiko evaluates patches through specialized parallel analysis stages followed by sequential consolidation stages, guided by a first-party three-layer prompt architecture under `projects/<project>/prompts/`: automatic code notes generated and verified directly against the target source tree (currently built for Linux, GCC, and Sashiko), human-curated maintainer notes for subsystem preferences and policies, and universal review procedures.
+Sashiko evaluates patches through specialized parallel analysis stages followed by sequential consolidation stages, guided by a first-party three-layer prompt architecture under `projects/<project>/prompts/`: automatic code notes generated and verified directly against the target source tree (currently built for Linux, GCC, Sashiko, and Boxer), human-curated maintainer notes for subsystem preferences and policies, and universal review procedures.
 
 **Analysis stages** (shown for the default Linux kernel pipeline; `goal`, `implementation`, and `execution-flow` always run, while the planning stage selects the rest unless overridden via `--stages`, and non-Linux profiles adapt domain stages to their codebase):
 
@@ -128,6 +129,7 @@ Sashiko evaluates patches through specialized parallel analysis stages followed 
 - **[CLI Reference (`sashiko-cli`)](docs/sashiko-cli.md):** Submitting patches and querying status on a running Sashiko daemon.
 - **[Forge Setup Guide](docs/FORGE_SETUP.md):** Webhook integration for [GitHub](docs/GITHUB_SETUP.md) (used in production on `sashiko.sashiko.dev`; third-party setups experimental), [GitLab](docs/GITLAB_SETUP.md), and [Webhook Security](docs/WEBHOOK_SECURITY.md).
 - **[Reviewing Zephyr](docs/zephyr-review.md)** *(Pilot)*: Local review of Zephyr RTOS commits with `--project zephyr`.
+- **[Reviewing Boxer](docs/boxer-review.md)** *(Pilot)*: Local C/Linux container project review with `--project boxer`.
 - **[Benchmarking Guide](docs/benchmarking.md):** Evaluating review accuracy against historical bugs.
 - **[Contributing Guide](CONTRIBUTING.md):** DCO sign-off, local verification (`make check-pr`), and the Sashiko-for-Sashiko review workflow.
 

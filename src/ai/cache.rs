@@ -60,7 +60,11 @@ impl CachingAiProvider {
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_response_cache_provider_model
-                ON response_cache (provider, model);",
+                ON response_cache (provider, model);
+            -- Without this index, deleting expired rows on every open reads
+            -- the whole table.
+            CREATE INDEX IF NOT EXISTS idx_response_cache_created_at
+                ON response_cache (created_at);",
         )
         .await?;
 
@@ -332,10 +336,12 @@ impl AiProvider for CachingAiProvider {
                     // recorded with the response covers this same prompt.
                     usage.cached_tokens = Some(usage.prompt_tokens);
                 }
+                crate::metrics::inc_ai_cache_request(crate::metrics::CacheOutcome::Hit);
                 return Ok(resp);
             }
         }
 
+        crate::metrics::inc_ai_cache_request(crate::metrics::CacheOutcome::Miss);
         debug!("Cache miss [{}]", hash_prefix);
 
         let resp = self.inner.generate_content(request.clone()).await?;

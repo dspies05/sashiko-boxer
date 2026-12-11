@@ -135,6 +135,32 @@ pub struct LinuxPatchReviewState {
 }
 
 impl LinuxPatchReviewState {
+    pub(super) fn prefetched_block(&self) -> String {
+        if self.prefetch_failed {
+            format!(
+                "\n\nAutomatic source prefetch failed for target commit {}. Before analyzing the code, use git_read_files and git_grep at that revision to gather the source context. Do not infer source contents from the physical checkout.\n",
+                self.target_commit_sha
+            )
+        } else if self.prefetched_context.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\n<pre_fetched_context>\nThe following source excerpts were fetched from the target commit identified by Source revision below, based on the modified lines in the patch. They include modified definitions and selected dependencies. Parent and series-final revisions must be inspected separately with Git tools.\nIf it's not sufficient, you MUST use available tools to explore the source code. Don't make assumptions without actually looking into the relevant code.\n\n{}\n</pre_fetched_context>",
+                self.prefetched_context
+            )
+        }
+    }
+
+    pub(super) fn custom_prompt_block(&self) -> String {
+        self.custom_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map_or_else(String::new, |p| {
+                format!("\n\n<custom_instructions>\n{p}\n</custom_instructions>")
+            })
+    }
+
     /// Resolves and grounds finding line numbers, character offsets, and diff overlap
     /// in place across all finding and concern collections using the worktree post-image.
     pub fn resolve_locations(&mut self) {
@@ -286,29 +312,11 @@ Target Commit:
     })
     .with_var("target_commit_diff", |s: &LinuxPatchReviewState| s.target_commit_diff.clone())
     .with_var("target_commit_diff_only", |s: &LinuxPatchReviewState| s.target_commit_diff_only.clone())
-    .with_var("prefetched_block", |s: &LinuxPatchReviewState| {
-        if s.prefetch_failed {
-            format!(
-                "\n\nAutomatic source prefetch failed for target commit {}. Before analyzing the code, use git_read_files and git_grep at that revision to gather the source context. Do not infer source contents from the physical checkout.\n",
-                s.target_commit_sha
-            )
-        } else if s.prefetched_context.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "\n\n<pre_fetched_context>\nThe following source excerpts were fetched from the target commit identified by Source revision below, based on the modified lines in the patch. They include modified definitions and selected dependencies. Parent and series-final revisions must be inspected separately with Git tools.\nIf it's not sufficient, you MUST use available tools to explore the source code. Don't make assumptions without actually looking into the relevant code.\n\n{}\n</pre_fetched_context>",
-                s.prefetched_context
-            )
-        }
-    })
+    .with_var("prefetched_block", LinuxPatchReviewState::prefetched_block)
     .with_var("fixes_block", move |s: &LinuxPatchReviewState| {
         crate::worker::fixes_check::render_fixes_block(use_log, &s.fixes_analysis)
     })
-    .with_var("custom_prompt_block", |s: &LinuxPatchReviewState| {
-        s.custom_prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()).map_or_else(String::new, |p| {
-            format!("\n\n<custom_instructions>\n{p}\n</custom_instructions>")
-        })
-    })
+    .with_var("custom_prompt_block", LinuxPatchReviewState::custom_prompt_block)
     .include_files_from_state(|s: &LinuxPatchReviewState| {
         let mut paths = Vec::new();
         if !s.selected_guides.is_empty() {
@@ -330,12 +338,12 @@ const STAGE_GOAL_INSTRUCTION: &str = r#"# Analyze commit main goal
 
 You are a senior Linux kernel maintainer evaluating the high-level intent of a proposed commit. Analyze the commit message and the conceptual change. Focus on the big picture: Are there architectural flaws, UAPI breakages, backwards compatibility issues, or fundamentally flawed concepts? Consider the long-term maintainability and system-wide implications of this design. When a patch changes Kconfig dependencies or defaults, UAPI behavior, build scripts, or documentation, check whether it unintentionally narrows an existing supported configuration or feature, or breaks external-module (`M=`/`W=`), host/target test, or non-default `CONFIG_*` builds and intra-doc references. When marking shared or global objects `const` or `__ro_after_init`, moving files/build artifacts, or changing shared callback or allocation ordering contracts, verify with `git_grep` across all callers and error-handling helpers (such as `mapping_set_error` writing `mapping->wb_err`) that no path mutates or depends on the old contract. If the core idea is dangerous, incorrect, or violates established kernel principles, raise a concern. Be open-minded but thorough; question assumptions made by the author and consider alternative, simpler designs.
 - Signed-off-by: Trailer Audit (High Severity, `"preexisting": false`): Inspect the commit message and `<fixes_context>` (when present) for `Signed-off-by:` trailers (Linux Developer's Certificate of Origin):
-  1. Presence: Verify at least one `Signed-off-by: Real Name <email>` trailer is present in the commit message.
-  2. Real Name & Valid Email: Verify every `Signed-off-by:` trailer uses a real human name (NOT empty, NOT a handle/username/nickname, NOT a placeholder such as `Your Name`, and NOT an AI/bot identity) and a valid routable `<email>` address (NOT missing `<...>`, NOT malformed, and NOT a placeholder/localhost/bot address such as `your.email@example.com` or `root@localhost`).
+  1. Presence: Verify at least one `Signed-off-by: Identity <email>` trailer is present in the commit message.
+  2. Known Identity & Valid Email: Per `Documentation/process/submitting-patches.rst`, verify every `Signed-off-by:` trailer uses a non-anonymous, non-placeholder, non-bot known contributor identity (single-word human mononyms and established single-token contributor identities such as `Quchaosheng`, `erebion`, or `Suharto` are valid—do NOT demand a multi-word legal name or flag consistent single-token identities) and a valid routable `<email>` address (NOT missing `<...>`, NOT malformed, NOT an `@` address in the name field, and NOT a placeholder/localhost/bot address such as `your.email@example.com` or `root@localhost`).
   3. Reporting: If `Signed-off-by:` is missing or clearly broken, raise a separate concern on `"commit_message"` stating that it must be reported at `High` severity (`"preexisting": false`). Never merge `Signed-off-by:` concerns with `Fixes:` concerns.
 - Fixes: Trailer Audit (Low Severity, `"preexisting": false`): Inspect the commit message and `<fixes_context>` (when present):
   1. Existing `Fixes:` Trailers: If `<fixes_context>` reports a deterministic format or subject mismatch (`DETERMINISTIC FORMAT/SUBJECT MISMATCH`), an unmerged commit from the current patch series (`INVALID (SAME-SERIES UNMERGED COMMIT)`), a rebased SHA whose subject matches a different commit (`UNRESOLVABLE SHA`), an invalid URL/non-commit target, or an unknown commit SHA (`UNKNOWN COMMIT SHA`), raise a concern citing the exact canonical `Fixes: <12-char sha> ("<subject>")` replacement from `<fixes_context>` (or noting at Low severity that the SHA could not be found in the repository or tracked maintainer trees). When `<fixes_context>` reports `SYNTAX & SHA VALID`, inspect the cited commit diff excerpt in `<fixes_context>` (or call `git_show`) to verify whether that commit actually introduced the bug being fixed; only flag a semantically wrong `Fixes:` commit if the cited commit clearly did not introduce the broken logic AND you can prove via `git_show` which specific historical commit introduced it.
-  2. Missing `Fixes:` Trailer on Bug Fixes: When the commit has no `Fixes:` trailer and unambiguously fixes a concrete bug (such as a crash, NULL dereference, memory/resource leak, UAF, race/deadlock, wrong return code/register/bitmask, build failure, or functional regression) that existed before this series, inspect the `Top Historical Git Blame Candidates` in `<fixes_context>` and verify the candidate commit's diff (via its excerpt in `<fixes_context>` or `git_show`). Raise a concern suggesting `Fixes: <12-char sha> ("<subject>")` ONLY when the candidate commit's diff concretely proves it introduced the broken logic being repaired. NEVER suggest a `Fixes:` tag on new features, hardware support/device IDs, refactorings, cleanups, code movement, renames, constification, style/comment/documentation updates, commits fixing code introduced by an earlier patch in the same series (`Same-Series Blame Note`), or when the introducing commit is ambiguous (in `locations`, cite the primary modified file/function where the bug is fixed with `"side": "REVISION"`)."#;
+  2. Missing `Fixes:` Trailer on Bug Fixes: When the commit has no `Fixes:` trailer and unambiguously fixes a concrete bug (such as a crash, NULL dereference, memory/resource leak, UAF, race/deadlock, wrong return code/register/bitmask, build failure, or functional regression) that existed before this series, inspect the `Top Historical Git Blame Candidates` in `<fixes_context>` and verify the candidate commit's diff (via its excerpt in `<fixes_context>` or `git_show`). Raise a concern suggesting `Fixes: <12-char sha> ("<subject>")` ONLY when the candidate commit's diff concretely proves it introduced the broken logic being repaired. NEVER suggest a `Fixes:` tag on new features, hardware support/device IDs, refactorings, cleanups, code movement, renames, constification, style/comment/documentation updates, compiler or static-analyzer warning fixes whose commit message says they have no functional effect, commits fixing code introduced by an earlier patch in the same series (`Same-Series Blame Note`), or when the introducing commit is ambiguous (in `locations`, cite the primary modified file/function where the bug is fixed with `"side": "REVISION"`)."#;
 
 const STAGE_IMPLEMENTATION_INSTRUCTION: &str = r#"# High-level implementation verification
 
@@ -378,6 +386,14 @@ For every concern you raise, explicitly state in `reasoning`: (1) the concrete a
 
 CRITICAL NON-DISMISSAL RULE: Never dismiss or omit a genuine memory-safety, bounds, integer-overflow, race, or information-leak bug merely because the threat model classifies it as a regular bug rather than a security vulnerability (for example, on a `CAP_SYS_ADMIN`, `debugfs`, staging, or mounted-image path). Report every real bug in `concerns` with accurate privilege and boundary details so downstream verification calibrates its severity properly."#;
 
+const STAGE_PERFORMANCE_INSTRUCTION: &str = r#"# Performance and scalability review
+
+You are a Linux kernel performance and scalability engineer auditing a proposed commit for unintended performance regressions, latency/boot/teardown stalls, cacheline false sharing, silent fast-path or offload demotion, and defeated or asymmetric optimization claims.
+
+Follow every investigation step, anti-charity rule, and anti-noise exclusion in `performance.md` below. Remember that severe performance regressions are usually unexpected second-order side effects of ordinary bug fixes, cleanups, `#ifdef` / struct changes, or refactorings: use `git_grep` and `git_read_files` to trace callers (both hot runtime paths and multi-instance O(N) or global-barrier fan-out paths during boot, probe, unmap, or teardown) and outer structs that embed modified structures by value.
+
+ANTI-CHARITY RULE: Never self-dismiss a newly introduced broadcast IPI, hot-path spinlock/atomic, unconditional `vfs_fsync`, hardirq-to-threaded-IRQ conversion, VMA readahead/large-folio/tag-depth/TPA clamp, global all-cache barrier on single-object destroy, duplicate `delayed_work_pending` wakeup, or shared-struct dirty field into `dismissed_concerns` by arguing that the critical section is short, teardown is rare, extra wakeups are benign, or the commit message stated the correctness mechanism. Emit such regressions in `concerns` with concrete Baseline vs. Target Commit evidence while still omitting speculative micro-optimizations and zero-delta lock cleanups (`guard(mutex)`)."#;
+
 const STAGE_HARDWARE_INSTRUCTION: &str = r#"# Hardware engineer's review
 
 You are a hardware engineer reviewing device driver changes. If this patch touches driver or hardware-specific code, rigorously review register accesses, IRQ handling, DMA mapping/unmapping, memory barriers, and timing/delays. Look for missing dma_wmb()/dma_rmb() barriers, incorrect endianness conversions (cpu_to_le32), and unsafe DMA buffer allocations. Ensure the hardware state machine is handled correctly, especially during suspend/resume or device reset. Evaluate the physical state machine constraints: verify that clocks and power domains are enabled before registers are accessed, and that hardware rings/queues are actually initialized in the current hardware state before being unconditionally accessed. When 32-bit code (such as RV32 or 32-bit ARM) writes a 64-bit hardware timer/comparator register pair (High/Low CSRs or MMIO registers such as `stimecmp`/`stimecmph` or `vstimecmp`/`vstimecmph`) or reads a two-part hardware counter/timestamp, verify that the two-step write sequence cannot trigger a spurious intermediate comparator match (e.g., writing Low before High when the old High equals the new High, or writing `ULONG_MAX` to only the low 32-bit register when masking/clearing the timer on `vcpu_put`) and that two-part timestamp reconstruction handles rollover/carry between parts cleanly. Cross-check register offsets, bitmasks, clock parents, and DT properties against in-tree headers, DT bindings, and sibling SoC drivers rather than assuming magic numbers are unverifiable without an external datasheet. If the patch is purely generic software logic (e.g., VFS, core networking), return {"concerns": [], "dismissed_concerns": []}."#;
@@ -399,7 +415,7 @@ Your task is to (1) deduplicate overlapping items across both lists while preser
 Classify every consolidated item using these strict signal rules. **Repetition is NOT justification: multiple overlapping items are never enough for Category 1 (1a or 1b) unless their reasoning is backed by specific, concrete code proof.**
 
 1. **Category 1a — Well-Justified Concern (`findings` array):**
-   - **Mandatory prerequisite & strong signals:** Concrete, self-contained code proof directly visible in the target diff, prefetched context, and cited `locations`, with **no** competing `dismissed_concern`, **no** reliance on unverified assumptions about unseen code, and **no** potential resolution by a follow-up patch in `=== Follow-Up Patches in Series ===`. Multiple deduplicated `concerns` with no attempts to dismiss is a strong signal for 1a **only when grounded in concrete code proof** (if multiple stages repeat an unproven assumption or vague claim without specific code proof, classify into `inconclusive_concerns` instead).
+   - **Mandatory prerequisite & strong signals:** Concrete, self-contained code proof directly visible in the target diff, prefetched context, and cited `locations`, with **no** competing `dismissed_concern`, **no** reliance on unverified assumptions about unseen code, and **no** potential resolution by a follow-up patch in `=== Follow-Up Patches in Series ===`. Any concern (including `"preexisting": true` and `EXPORT_SYMBOL*` helpers) whose trigger depends on caller-passed argument properties (such as unaligned addresses, `NULL` or `0` counts, out-of-range values, or violated caller preconditions) **without** citing a concrete violating in-tree caller or untrusted external entry point in `locations` is **never** `Category 1a` — route it to `inconclusive_concerns` with `"signal_reason": "speculative_concern"` so `post-verification` inspects all in-tree callers with tools. Multiple deduplicated `concerns` with no attempts to dismiss is a strong signal for 1a **only when grounded in concrete code proof** (if multiple stages repeat an unproven assumption or vague claim without specific code proof, classify into `inconclusive_concerns` instead).
    - **Action:** Validate it directly and emit it in `findings`. Assign a calibrated `severity` (`Low`, `Medium`, `High`, or `Critical`) following `severity.md` and any `<kernel_threat_model>` provided below, stating the concrete consequences (both immediate and downstream), the actor/privilege and kernel threat-model boundary, and the triggering preconditions/likelihood at the start of `severity_explanation` (preserving every distinct function, callback, racing resource, and mechanism), set `"preexisting"`, and include `locations`.
 
 2. **Category 1b — Well-Justified Dismissal (`dismissed_concerns` array):**
@@ -408,15 +424,15 @@ Classify every consolidated item using these strict signal rules. **Repetition i
      - **Single-caller or happy-path-only proofs:** A dismissal that proves an invariant (such as non-NULL pointers, prior ring/vector mapping, packet length bounds, or external serialization) in only one caller or normal init/open/default mode without verifying ALL callers and modes in the tree (including suspend/resume, rebuild, reset, default-mapping flags, sysfs/debugfs, and external-module `W=`/`M=` build paths), or cites an upstream validator (`*_size_ok` or pre-decode check) without verifying that every branch and flag condition covers the consumer's access, or assumes hardware init/MTU registers bound a fixed-size software array (`MAX_SKB_FRAGS`) in a loop, is INVALID.
      - **Asymmetry or cleared-state rationalizations:** A dismissal that rationalizes an unpaired init/patch/fini call, an unpatched hardware packet field, clearing/consuming an error or status field (e.g., via `xchg`) before downstream event/notification consumers read it, or a remaining bug in modified code because the patch is a "partial improvement / better than before" or "cannot be verified without an external hardware datasheet" (when in-tree code/headers/bindings show an inconsistency) without concrete code proving that exact value or omission is safely handled is INVALID.
      - **Build or compile-time assertion failures are bugs, not mitigations:** A dismissal that argues a type, size, alignment, or Kconfig mismatch is safe because a compile-time assertion, compiler error, or build/test failure will prevent runtime execution is INVALID—breaking the build under any valid configuration or host/target architecture is itself a real bug.
-     - **Indirect state checks or unstated "simplicity trade-off" rationalizations:** A dismissal that relies on an indirect state check (such as checking interrupt disablement inside a non-raw spinlock critical section that does not disable hardware interrupts on `PREEMPT_RT`) or rationalizes an unintended state advancement, range expansion, operation on unmodified state/ranges, or narrowing of an existing Kconfig/UAPI feature as "harmless", "benign", or an unstated "deliberate simplicity trade-off" (not explicitly stated in the commit message or code comments) is INVALID.
+     - **Indirect state checks or unstated "simplicity trade-off" rationalizations:** A dismissal that relies on an indirect state check (such as checking interrupt disablement inside a non-raw spinlock critical section that does not disable hardware interrupts on `PREEMPT_RT`) or rationalizes an unintended state advancement, range expansion, operation on unmodified state/ranges, or narrowing of an existing Kconfig/UAPI feature as "harmless", "benign", or an unstated "deliberate simplicity trade-off" (not explicitly stated in the commit message or code comments), or rationalizes away a newly added broadcast IPI, hot-path spinlock/atomic, unconditional `vfs_fsync`, hardirq-to-threaded-IRQ conversion, VMA readahead/large-folio/tag-depth/`wake_batch`/TPA clamp, global all-cache barrier on single-object destroy, duplicate `delayed_work_pending` wakeup, or shared-struct dirty field as "short-held", "benign", "cold teardown", or "intentional correctness design" is INVALID.
    - **Action:** Place in `dismissed_concerns` (dropped from further verification).
    - **CRITICAL INVARIANT:** Never place any item that was raised as a `concern` into `dismissed_concerns` in this stage. If a raised `concern` is contested by a `dismissed_concern` or appears questionable, it MUST be placed in `inconclusive_concerns` for tool-based `post-verification`.
 
 3. **Category 2 — Inconclusive: Speculative or Contested (`inconclusive_concerns` array — sent to parallel `post-verification`):**
    - **Strong signals:**
      - **Mixed signals (`"mixed_signals"`):** Similar or overlapping `concerns` and `dismissed_concerns` exist for the same root cause, function, or code path.
-     - **Speculative or assumption-based dismissal (`"speculative_dismissal"`):** Even when NO stage raised a `concern` (and especially when multiple stages emitted overlapping `dismissed_concerns`), inspect every standalone dismissal critically! Multiple overlapping dismissals are NOT enough if they are not justified by specific local disproving code. If one or more `dismissed_concerns` identified a plausible bug (such as a missing cleanup on an error path, NULL dereference when a field is unmapped on resume/rebuild, unlocked shared state access, race with teardown or truncation, unpaired init/patch call, cleared error field before event reporting, sleeping/rescheduling under a lock, unintended state or range advancement, missing software array bounds check in a loop, parser/validator branch mismatch, or type/width/config/build mismatch) and dismissed it using a single-caller proof, an upstream validator without proving all flag branches, an assumption that hardware init/MTU settings bound a software array, an unstated "simplicity trade-off" or "partial improvement over old code", a rationalization that an unpatched `0` or cleared error is "harmless" or "intentional", a claim that a compile-time assertion/build failure prevents runtime corruption, or an indirect predicate check that fails under `PREEMPT_RT` or other valid configurations, you MUST classify the item into `inconclusive_concerns` with `"signal_reason": "speculative_dismissal"`.
-     - **Speculative or incomplete concern (`"speculative_concern"`):** One or more overlapping `concerns` whose argument is vague, relies on assumptions not based on specific code in the diff/locations (requiring tool inspection of callers, callees, struct definitions, or lock contexts — even if multiple stages repeated the concern), or mixes a partially inaccurate premise with a potentially real underlying bug in the same code path.
+     - **Speculative or assumption-based dismissal (`"speculative_dismissal"`):** Even when NO stage raised a `concern` (and especially when multiple stages emitted overlapping `dismissed_concerns`), inspect every standalone dismissal critically! Multiple overlapping dismissals are NOT enough if they are not justified by specific local disproving code. If one or more `dismissed_concerns` identified a plausible bug (such as a missing cleanup on an error path, NULL dereference when a field is unmapped on resume/rebuild, unlocked shared state access, race with teardown or truncation, unpaired init/patch call, cleared error field before event reporting, sleeping/rescheduling under a lock, unintended state or range advancement, missing software array bounds check in a loop, parser/validator branch mismatch, type/width/config/build mismatch, or a newly added broadcast IPI, hot-path spinlock/atomic, unconditional `vfs_fsync`, threaded-IRQ conversion, readahead/large-folio/tag-depth/TPA clamp, global barrier on single-object destroy, duplicate `delayed_work_pending` wakeup, or shared-struct cacheline shift/dirty field) and dismissed it using a single-caller proof, an upstream validator without proving all flag branches, an assumption that hardware init/MTU settings bound a software array, an unstated "simplicity trade-off" or "partial improvement over old code", a rationalization that an unpatched `0`, cleared error, short-held spinlock, extra workqueue wakeup, cold teardown, or stated correctness mechanism (`vfs_fsync`, IPI, threaded IRQ) is "harmless", "benign", or "intentional", a claim that a compile-time assertion/build failure prevents runtime corruption, or an indirect predicate check that fails under `PREEMPT_RT` or other valid configurations, you MUST classify the item into `inconclusive_concerns` with `"signal_reason": "speculative_dismissal"`.
+     - **Speculative or incomplete concern (`"speculative_concern"`):** One or more overlapping `concerns` whose argument is vague, relies on assumptions not based on specific code in the diff/locations (requiring tool inspection of callers, callees, struct definitions, or lock contexts — even if multiple stages repeated the concern), asserts a caller-argument bug (including `"preexisting": true` or `EXPORT_SYMBOL*` exports, such as unaligned addresses, `NULL`/`0` counts, or violated caller preconditions) without citing a concrete violating in-tree caller or untrusted external boundary in `locations`, or mixes a partially inaccurate premise with a potentially real underlying bug in the same code path.
      - **Series interaction (`"series_interaction"`):** Any concern that could plausibly be resolved, wired up, or rewritten by a subsequent patch listed in `=== Follow-Up Patches in Series ===`.
      - **Prior-version feedback (`PC*` / `PD*`):** Input items with `PC*` IDs are unaddressed concerns from earlier versions (`v1..v(N-1)`), and `PD*` IDs are authoritative/code explanations from earlier versions (carrying `prior_discussion_context` with verbatim quotes and programmatic `ContributorAuthority`). Route any cluster mixing `C*` with `PD*`, mixing `PC*` with `D*`, or containing a `PC*` whose validity depends on `ContributorAuthority` rather than self-contained local code proof into `inconclusive_concerns` (`"signal_reason": "mixed_signals"` or `"other"`). Uncontested `PC*` items backed by clear, self-contained local code proof on `vN` may be validated directly in `findings`. A `PD*` that settles a question by authority carries `authority_evidence` (the cited message ref and a verbatim quote). Never dismiss a raised `C*`/`PC*` concern in this stage because of a `PD*`: route the cluster to `inconclusive_concerns` and put the `PD*` explanation, including its `authority_evidence` ref and quote, into `dismissal_arguments` so `post-verification` can audit it.
    - **Action:** Emit into `inconclusive_concerns` with `"estimated_severity"` (`Critical`, `High`, `Medium`, or `Low`), `"signal_reason"`, `"concern_arguments"`, `"dismissal_arguments"`, a concrete `"verification_question"` specifying what code `post-verification` must inspect with tools, `"preexisting"`, and `"locations"`."#;
@@ -424,8 +440,8 @@ Classify every consolidated item using these strict signal rules. **Repetition i
 const STAGE_POST_VERIFICATION_INSTRUCTION: &str = r#"# Per-finding post-verification and conflict resolution
 
 You are the lead reviewer performing deep, tool-assisted codebase verification of a speculative or contested candidate issue (`inconclusive_concerns`) identified during initial verification.
-1. **Targeted Tool Verification:** Use the available Git and file tools (`git_read_files`, `git_grep`, `git_diff`, `git_show`, `git_blame`) to answer each candidate's `verification_question` and inspect the actual repository code for both `concern_arguments` and `dismissal_arguments`. For any candidate concerning a missing or clearly broken `Signed-off-by:` trailer, check the commit message and `<fixes_context>`: validate in `findings` with `"severity": "High"` and `"preexisting": false` if `Signed-off-by:` is missing or clearly broken (missing real name, handle/username, placeholder, bot name, or missing/invalid `<email>`); dismiss in `dismissed_concerns` if valid `Signed-off-by: Real Name <email>` trailer(s) are present. For any candidate concerning a missing or inaccurate `Fixes:` trailer, check `<fixes_context>` and run `git_show` on the proposed commit SHA: validate in `findings` (with `"severity": "Low"` and `"preexisting": false`, using the exact canonical `Fixes: <12-char sha> ("<subject>")` string) ONLY if deterministic `<fixes_context>` or `git_show` proves the trailer is malformed/mismatched/unknown or that the patch is an unambiguous bug fix and the proposed historical commit prior to `Baseline SHA` introduced the broken logic; dismiss in `dismissed_concerns` if the patch is a feature, refactoring, cleanup, or fixes code introduced in the same series, or if the proposed commit did not introduce the bug.
-2. **SYMMETRICAL PROOF BAR & ALL-CALLERS VERIFICATION:** Both `concern_arguments` and `dismissal_arguments` are untrusted hypotheses. To discard a candidate issue as a false positive, you MUST find concrete proof in the codebase that explicitly invalidates the failure mechanism across ALL callers, entry points, and modes. Citing a single caller (such as normal `open`/`probe` or one delayed-work cancel site) does NOT disprove a NULL dereference, TOCTOU race, or missing lock in a helper function unless `git_grep` across all callers (including `resume`, `rebuild`, `reset`, `sysfs`/`debugfs`, and external-module `W=`/`M=` paths) proves every caller upholds the invariant. Never discard an issue based on unverified assumptions about external callers, helpers, hardware bounds, or build configurations.
+1. **Targeted Tool Verification:** Use the available Git and file tools (`git_read_files`, `git_grep`, `git_diff`, `git_show`, `git_blame`) to answer each candidate's `verification_question` and inspect the actual repository code for both `concern_arguments` and `dismissal_arguments`. For any candidate concerning a missing or clearly broken `Signed-off-by:` trailer, check the commit message and `<fixes_context>`: validate in `findings` with `"severity": "High"` and `"preexisting": false` ONLY if `Signed-off-by:` is missing or clearly broken (missing identity, anonymous/placeholder name like `Your Name`/`unknown`/`anonymous`/`root`, AI/bot identity, `@` in the name field, or missing/invalid/placeholder `<email>`); dismiss in `dismissed_concerns` if valid `Signed-off-by: Identity <email>` trailer(s) are present (single-word human mononyms and established single-token contributor identities are valid in Linux under `Documentation/process/submitting-patches.rst` and MUST NOT be flagged as missing a multi-word legal name). For any candidate concerning a missing or inaccurate `Fixes:` trailer, check `<fixes_context>` and run `git_show` on the proposed commit SHA: validate in `findings` (with `"severity": "Low"` and `"preexisting": false`, using the exact canonical `Fixes: <12-char sha> ("<subject>")` string) ONLY if deterministic `<fixes_context>` or `git_show` proves the trailer is malformed/mismatched/unknown or that the patch is an unambiguous bug fix and the proposed historical commit prior to `Baseline SHA` introduced the broken logic; dismiss in `dismissed_concerns` if the patch is a feature, refactoring, cleanup, or fixes code introduced in the same series, if a missing `Fixes:` trailer is suggested on a compiler or static-analyzer warning fix whose commit message says it has no functional effect, or if the proposed commit did not introduce the bug. For any candidate that is purely a subjective editorial, stylistic, phrasing, naming/prefix taste, or "could explain more / add more context" preference, dismiss it in `dismissed_concerns` unless the text factually contradicts the diff, hides an undisclosed functional/behavioral/ABI change, or violates an explicit rule in `<maintainer_notes>`.
+2. **SYMMETRICAL PROOF BAR & ALL-CALLERS VERIFICATION:** Both `concern_arguments` and `dismissal_arguments` are untrusted hypotheses. To discard a candidate issue as a false positive, you MUST find concrete proof in the codebase that explicitly invalidates the failure mechanism across ALL callers, entry points, and modes. Citing a single caller (such as normal `open`/`probe` or one delayed-work cancel site) does NOT disprove a NULL dereference, TOCTOU race, or missing lock in a helper function unless `git_grep` across all callers (including `resume`, `rebuild`, `reset`, `sysfs`/`debugfs`, and external-module `W=`/`M=` paths) proves every caller upholds the invariant. Never discard an issue based on unverified assumptions about external callers, helpers, hardware bounds, or build configurations. Conversely, if a candidate defect depends on invalid, unaligned, `NULL`, zero-sized, or out-of-contract arguments from internal callers (rather than untrusted userspace, network, hardware/DMA/firmware, guest VM, or untrusted filesystem input) and `git_grep` across all in-tree callers confirms that **no in-tree caller passes such an argument** (ignoring hypothetical future callers and out-of-tree `EXPORT_SYMBOL*` modules), you MUST dismiss it in `dismissed_concerns` citing the verified callers. Confirming any caller-argument bug in `findings` requires citing at least one concrete violating in-tree caller or untrusted external boundary path in `locations`.
 3. **LOCAL BOUNDARY, HARDWARE BOUNDS & ASYMMETRY RULE:** Do not discard a defect within the modified code of the patch by assuming that surrounding caller systems, parallel execution, or legacy API layers will safely mask or prevent the issue, by citing a `<code_notes>` entry that merely describes the target patch's own snapshot behavior, by arguing that the patch is a "partial improvement / better than before" while the resulting code at `Target Commit SHA` remains buggy, by claiming a register/binding/sibling mismatch cannot be verified without an external hardware datasheet, by assuming hardware initialization registers or MTU settings prevent a descriptor/packet loop from exceeding a fixed-size software array (`MAX_SKB_FRAGS`), by citing an upstream validator (`*_size_ok`) without reading its implementation and confirming every flag branch covers the consumer's access, by inventing an unstated "deliberate simplicity trade-off" (not explicitly stated in the commit message or code comments) to excuse operating on unmodified ranges/entries or narrowing an existing Kconfig/UAPI feature, or by rationalizing an unpaired init/patch/fini call, unpatched hardware packet field, or cleared error/status field (`xchg`) as a "harmless no-op" or "intentional protocol behavior", unless you can point to specific code in the repository that concretely proves the failure mode is structurally impossible.
 4. **PROMOTING SPECULATIVE DISMISSALS:** When `"signal_reason"` is `"speculative_dismissal"`, a previous analyst spotted the candidate bug described in `concern_arguments` and dismissed it using `dismissal_arguments`. Inspect the actual code with tools: if the dismissal's assumption is false or incomplete (for example: another caller such as `resume`/`rebuild` or `sysfs` does NOT uphold the invariant; an upstream validator skips validation under a flag branch that the consumer still reads; a software loop lacks a bounds check against a fixed-capacity array such as `MAX_SKB_FRAGS`; the caller does NOT clean up the resource on error; the cited lock does NOT serialize against concurrent teardown or truncation; an init call lacks its matching patch/fini call; clearing an error hides it from downstream event listeners; a compile-time assertion or build error is triggered under a valid configuration or host/target architecture; an indirect check such as interrupt disablement does not hold under `PREEMPT_RT` non-raw spinlocks; or an unintended state/range advancement causes operations on unmodified ranges), you MUST report the bug as a verified finding in `findings`.
 5. **REFINING PARTIALLY INACCURATE PREMISES:** If a candidate concern contains a partially inaccurate premise while also identifying a real bug in the same code path, refine and report the valid underlying bug rather than discarding the entire candidate. Whenever a consolidated `inconclusive` encompasses multiple distinct sub-defects in the same function (e.g., an unlocked pre-check alongside a loop boundary/step-size bug), verify each sub-defect independently and report every valid sub-defect in `findings`.
@@ -481,7 +497,7 @@ NO DISMISSAL WITHOUT VERIFIED PROOF: To place a candidate issue in 'dismissed_co
 
 SPECIFICITY REQUIREMENT: When reporting a concern or dismissed_concern, cite exact function name(s), file path(s), and line number(s) when known. Do not invent line numbers; use null when exact values are unknown.
 
-CRITICAL REVIEW DIRECTIVE: Do NOT dismiss concerns just because you assume the surrounding system or caller handles it perfectly. Do not be overly charitable to the existing code. If there is a missing initialization, an unhandled edge case, or a brittle logic flow, report it as a concern immediately. Assume the worst-case scenario where external inputs and caller states are malformed.
+CRITICAL REVIEW DIRECTIVE: Do NOT dismiss concerns just because you assume the surrounding system or caller handles it perfectly. Do not be overly charitable to the existing code. If there is a missing initialization, an unhandled edge case, or a brittle logic flow, report it as a concern immediately. Assume the worst-case scenario for untrusted external inputs (userspace, network, hardware/DMA/firmware, guest VM, or untrusted filesystem images), whereas for internal kernel function parameters (including `EXPORT_SYMBOL*` exports and `"preexisting": true` candidates) NEVER invent hypothetical malformed, unaligned, `NULL`, zero-sized, or out-of-contract caller arguments without citing at least one concrete violating in-tree caller or untrusted external dataflow in `locations`.
 
 Example Output:
 ```json
@@ -560,35 +576,44 @@ pub(crate) fn validate_locations_side(
     container: &str,
     idx: usize,
 ) -> Result<(), String> {
-    for (l_idx, loc) in locations.iter().enumerate() {
-        if !loc.is_object() {
-            return Err(format!(
-                "{container}[{idx}].locations[{l_idx}] must be an object."
-            ));
-        }
-        let Some(side_val) = loc.get("side") else {
-            return Err(format!(
-                "{container}[{idx}].locations[{l_idx}] missing required 'side' ('PARENT' or 'REVISION')."
-            ));
-        };
-        let Some(side) = side_val.as_str() else {
-            return Err(format!(
-                "{container}[{idx}].locations[{l_idx}] 'side' must be a string ('PARENT' or 'REVISION')."
-            ));
-        };
-        if !side.eq_ignore_ascii_case("PARENT") && !side.eq_ignore_ascii_case("REVISION") {
-            return Err(format!(
-                "{container}[{idx}].locations[{l_idx}] 'side' must be 'PARENT' or 'REVISION'."
-            ));
-        }
+    let errors: Vec<String> = locations
+        .iter()
+        .enumerate()
+        .filter_map(|(l_idx, loc)| {
+            let at = format!("{container}[{idx}].locations[{l_idx}]");
+            if !loc.is_object() {
+                return Some(format!("{at} must be an object."));
+            }
+            let Some(side_val) = loc.get("side") else {
+                return Some(format!(
+                    "{at} missing required 'side' ('PARENT' or 'REVISION')."
+                ));
+            };
+            let Some(side) = side_val.as_str() else {
+                return Some(format!(
+                    "{at} 'side' must be a string ('PARENT' or 'REVISION')."
+                ));
+            };
+            if !side.eq_ignore_ascii_case("PARENT") && !side.eq_ignore_ascii_case("REVISION") {
+                return Some(format!("{at} 'side' must be 'PARENT' or 'REVISION'."));
+            }
+            None
+        })
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join(" "))
     }
-    Ok(())
 }
 
 fn validate_concerns_output(
     output: &StageConcernsOutput,
     _state: &LinuxPatchReviewState,
 ) -> Result<(), String> {
+    // Every violation at once: a model told only the first fixes one
+    // per attempt and can run out of attempts with violations unreported.
+    let mut errors = Vec::new();
     for (idx, concern) in output.concerns.iter().enumerate() {
         let has_desc = concern
             .get("description")
@@ -599,15 +624,16 @@ fn validate_concerns_output(
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty());
         if !has_desc || !has_reasoning {
-            return Err(format!(
+            errors.push(format!(
                 "concerns[{idx}] must have non-empty 'description' and 'reasoning' strings."
             ));
         }
-        let locations = concern.get("locations").and_then(Value::as_array);
-        if locations.is_none() {
-            return Err(format!("concerns[{idx}] must have a 'locations' array."));
+        match concern.get("locations").and_then(Value::as_array) {
+            Some(locations) => {
+                errors.extend(validate_locations_side(locations, "concerns", idx).err())
+            }
+            None => errors.push(format!("concerns[{idx}] must have a 'locations' array.")),
         }
-        validate_locations_side(locations.unwrap(), "concerns", idx)?;
     }
 
     for (idx, dismissed) in output.dismissed_concerns.iter().enumerate() {
@@ -620,21 +646,25 @@ fn validate_concerns_output(
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty());
         if !has_desc || !has_reasoning {
-            return Err(format!(
+            errors.push(format!(
                 "dismissed_concerns[{idx}] must have non-empty 'description' and 'reasoning' strings proving why the candidate concern does not apply."
             ));
         }
         if let Some(locations) = dismissed.get("locations").and_then(Value::as_array) {
-            validate_locations_side(locations, "dismissed_concerns", idx)?;
+            errors.extend(validate_locations_side(locations, "dismissed_concerns", idx).err());
         }
         if !has_valid_proof_location(dismissed) {
-            return Err(format!(
+            errors.push(format!(
                 "dismissed_concerns[{idx}] must include at least one entry in 'locations' with non-empty 'file', 'function_or_symbol', valid 'side' ('PARENT' or 'REVISION'), and verbatim disproving 'code_snippet' proving the candidate concern cannot occur. If you do not have concrete code proof, move the candidate issue to 'concerns' instead."
             ));
         }
     }
 
-    Ok(())
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join(" "))
+    }
 }
 
 fn format_concerns_feedback(violation: &str) -> String {
@@ -1644,6 +1674,23 @@ pub fn extract_item_stages_and_prompts(
     (stages, prompts)
 }
 
+fn is_any_stage_exclusive_guide(name: &str) -> bool {
+    [
+        ANALYSIS_STAGES,
+        crate::workflows::sashiko_patch_review::ANALYSIS_STAGES,
+        crate::workflows::gcc_patch_review::ANALYSIS_STAGES,
+        crate::workflows::qemu_patch_review::ANALYSIS_STAGES,
+        crate::workflows::zephyr_patch_review::ANALYSIS_STAGES,
+        crate::workflows::e2fsprogs_patch_review::ANALYSIS_STAGES,
+        crate::workflows::llvm_patch_review::ANALYSIS_STAGES,
+        crate::workflows::binutils_gdb_patch_review::ANALYSIS_STAGES,
+    ]
+    .into_iter()
+    .flat_map(|stages| stages.iter())
+    .flat_map(|def| def.guides)
+    .any(|guide| guide.rsplit('/').next() == Some(name))
+}
+
 pub fn extra_prompt_paths_for_items(
     selected_guides: &[String],
     items: &[Value],
@@ -1678,12 +1725,7 @@ pub fn extra_prompt_paths_for_items(
         {
             continue;
         }
-        if p.contains('/')
-            || matches!(
-                p.as_str(),
-                "callstack.md" | "locking.md" | "prompt-injection.md"
-            )
-        {
+        if p.contains('/') || is_any_stage_exclusive_guide(&p) {
             push_path(PathBuf::from(&p));
         } else {
             push_path(PathBuf::from(&p));
@@ -2299,27 +2341,29 @@ pub fn planning_stage_with_effort(
 - resources: Resource management (memory lifecycles, leaks, UAF, refcounts, devm, cleanup)
 - locking: Locking and synchronization (spinlocks, mutexes, RCU, atomics, concurrency, caller serialization)
 - security: Security audit (user input boundaries, bounds checks, integer overflows, privilege checks)
+- performance: Performance and scalability review (unexpected hot-path or O(N) fan-out regressions, cacheline false sharing, lock/RCU stalls, offload/fast-path demotion, defeated optimizations)
 - hardware: Hardware engineer's review (device registers, DMA, IRQs, MMIO, clocks/GPIO/pinctrl, DT bindings, hardware state machines)
 
 CRITICAL BIAS RULE: Always err on the side of running more stages. If you are not absolutely sure, include the stage.
 - Include "hardware" whenever the patch touches drivers/, sound/, arch/, device-tree (.dts/.dtsi/bindings), or any register, IRQ, DMA, clock, GPIO/pinctrl, PHY, timer, or bus/device code.
-- Include "resources" and "locking" on any non-trivial C or Rust code change (even small helper refactorings frequently alter error-path cleanup, object lifetimes, or caller locking assumptions).
-- Omit an optional stage ONLY when it is unmistakably irrelevant (for example, omit "hardware" for pure core-kernel software logic with no device/arch interaction, or omit stages for a trivial comment/typo fix). Core stages (goal, implementation, execution-flow) always run and should not be listed in relevant_stages.
+- Include "resources", "locking", and "performance" on any non-trivial C, Rust, or struct/header change (even small bug fixes, cleanups, and struct or helper refactorings frequently introduce unexpected cleanup, locking, or performance/scalability side effects).
+- Omit an optional stage ONLY when it is unmistakably irrelevant (for example, omit "hardware" for pure core-kernel software logic with no device/arch interaction, or omit stages for a trivial comment/typo/documentation/device-ID-only patch). Core stages (goal, implementation, execution-flow) always run and should not be listed in relevant_stages.
 
 2. The reasoning effort ("medium" or "high") in stage_efforts for each stage that will run (goal, implementation, execution-flow, plus each stage selected in relevant_stages):
-- Default to "high" for active technical stages (implementation, execution-flow, resources, locking, security, hardware) whenever the patch modifies executable C, Rust, Kbuild/Makefile, or device-tree logic. Small diffs (< 50 lines) that refactor helpers, error paths, or state transitions require "high" effort to trace callers and callees.
+- Default to "high" for active technical stages (implementation, execution-flow, resources, locking, security, performance, hardware) whenever the patch modifies executable C, Rust, Kbuild/Makefile, or device-tree logic. Small diffs (< 50 lines) that refactor helpers, error paths, or state transitions require "high" effort to trace callers and callees.
 - Use "medium" only for routine checks on straightforward, purely mechanical aspects (such as "goal" on a localized bug fix, or all stages on a trivial comment/documentation/spelling patch).
 
 You MUST respond with ONLY a JSON object, no other text. Example:
 ```json
 {
-  "relevant_stages": ["resources", "locking", "hardware"],
+  "relevant_stages": ["resources", "locking", "performance", "hardware"],
   "stage_efforts": {
     "goal": "medium",
     "implementation": "high",
     "execution-flow": "high",
     "resources": "high",
     "locking": "high",
+    "performance": "high",
     "hardware": "high"
   }
 }
@@ -2347,13 +2391,14 @@ You MUST respond with ONLY a JSON object, no other text. Example:
 - resources: Resource management
 - locking: Locking and synchronization
 - security: Security audit
+- performance: Performance and scalability review
 - hardware: Hardware engineer's review
 
-CRITICAL: Always err on the side of running more stages. If you are not absolutely sure, include the stage. If the patch is a trivial typo fix, you may omit some stages. Stages not listed above always run and should not be included in your answer.
+CRITICAL: Always err on the side of running more stages. If you are not absolutely sure, include the stage. Include "resources", "locking", and "performance" on any non-trivial C, Rust, or struct/header change, as ordinary bug fixes and cleanups frequently introduce unexpected side effects. If the patch is a trivial typo/comment/doc/ID-table change, you may omit stages. Stages not listed above always run and should not be included in your answer.
 
 You MUST respond with ONLY a JSON object, no other text. Use the names exactly as given above. Example:
 ```json
-{"relevant_stages": ["resources", "locking", "security", "hardware"]}
+{"relevant_stages": ["resources", "locking", "security", "performance", "hardware"]}
 ```"#,
             OutputFormat::json_with_schema(json!({
                 "type": "object",
@@ -2476,6 +2521,15 @@ pub static ANALYSIS_STAGES: &[AnalysisStage] = &[
         instruction: STAGE_SECURITY_INSTRUCTION,
         guides: &[],
         uses_commit_log: false,
+        optional: true,
+        wants_series_context: false,
+    },
+    AnalysisStage {
+        name: "performance",
+        short: "Performance",
+        instruction: STAGE_PERFORMANCE_INSTRUCTION,
+        guides: &["performance.md"],
+        uses_commit_log: true,
         optional: true,
         wants_series_context: false,
     },
@@ -4348,7 +4402,7 @@ mod tests {
     fn test_each_stage_declares_whether_it_needs_the_commit_message() {
         // This was a numeric range in a free function, which kept compiling
         // while meaning something else whenever the stages moved.
-        for name in ["goal", "implementation", "hardware"] {
+        for name in ["goal", "implementation", "performance", "hardware"] {
             assert!(
                 analysis_stage_by_name(name).unwrap().uses_commit_log,
                 "{name} judges the change against its stated intent"
@@ -4414,6 +4468,7 @@ mod tests {
         // Claimed by a stage, so the pre-screen must not also broadcast them.
         assert!(is_stage_exclusive_guide("locking.md"));
         assert!(is_stage_exclusive_guide("callstack.md"));
+        assert!(is_stage_exclusive_guide("performance.md"));
 
         // Not claimed by any stage: the pre-screen's to offer.
         assert!(!is_stage_exclusive_guide("mm-vma.md"));
@@ -4454,7 +4509,16 @@ mod tests {
             .filter(|d| d.optional)
             .map(|d| d.name)
             .collect();
-        assert_eq!(optional, ["resources", "locking", "security", "hardware"]);
+        assert_eq!(
+            optional,
+            [
+                "resources",
+                "locking",
+                "security",
+                "performance",
+                "hardware"
+            ]
+        );
 
         let required: Vec<&str> = ANALYSIS_STAGES
             .iter()
@@ -4735,6 +4799,7 @@ mod tests {
             "unpaired API/lifecycle call",
             "PRE-EXISTING BUGS: Do not actively hunt for unrelated bugs",
             "Never silently drop a real pre-existing bug",
+            "NEVER invent hypothetical malformed, unaligned",
         ] {
             assert!(
                 STAGE_JSON_SCHEMA_EXAMPLE.contains(required),
@@ -4752,15 +4817,19 @@ mod tests {
                 && STAGE_VERIFICATION_INSTRUCTION
                     .contains("Asymmetry or cleared-state rationalizations")
                 && STAGE_VERIFICATION_INSTRUCTION
-                    .contains("Never dismiss a real bug into `dismissed_concerns` or drop it merely because it is pre-existing"),
-            "verification stage must classify speculative, single-caller, and asymmetry dismissals into inconclusive_concerns and preserve pre-existing bugs"
+                    .contains("Never dismiss a real bug into `dismissed_concerns` or drop it merely because it is pre-existing")
+                && STAGE_VERIFICATION_INSTRUCTION
+                    .contains("concrete violating in-tree caller or untrusted external"),
+            "verification stage must classify speculative, single-caller, ungrounded caller-argument, and asymmetry dismissals into inconclusive_concerns and preserve pre-existing bugs"
         );
         assert!(
             STAGE_POST_VERIFICATION_INSTRUCTION.contains("SYMMETRICAL PROOF BAR")
                 && STAGE_POST_VERIFICATION_INSTRUCTION.contains("ALL-CALLERS VERIFICATION")
                 && STAGE_POST_VERIFICATION_INSTRUCTION
-                    .contains("Never dismiss a real bug into `dismissed_concerns` merely because it already existed"),
-            "post-verification stage must enforce symmetrical proof bar, all-callers verification, and pre-existing bug preservation"
+                    .contains("Never dismiss a real bug into `dismissed_concerns` merely because it already existed")
+                && STAGE_POST_VERIFICATION_INSTRUCTION
+                    .contains("no in-tree caller passes such an argument"),
+            "post-verification stage must enforce symmetrical proof bar, all-callers verification, caller-argument proof, and pre-existing bug preservation"
         );
     }
 
@@ -4893,6 +4962,25 @@ mod tests {
         let loc_err = validate_concerns_output(&missing_locs, &state)
             .expect_err("missing locations array must fail validation");
         assert!(loc_err.contains("must have a 'locations' array"));
+
+        // Every violation is reported in one rejection, not only the first.
+        let both = StageConcernsOutput {
+            concerns: missing_side.concerns.clone(),
+            dismissed_concerns: missing_snippet.dismissed_concerns.clone(),
+        };
+        let both_err = validate_concerns_output(&both, &state)
+            .expect_err("an answer with two violations must fail validation");
+        assert!(both_err.contains("concerns[0].locations[0] missing required 'side'"));
+        assert!(both_err.contains("dismissed_concerns[0] must include"));
+
+        // So is every bad location of one item.
+        let two_locs = vec![json!({"file": "a.c"}), json!({"file": "b.c", "side": "X"})];
+        let locs_err = validate_locations_side(&two_locs, "concerns", 0)
+            .expect_err("two bad locations must fail validation");
+        assert!(locs_err.contains("concerns[0].locations[0] missing required 'side'"));
+        assert!(
+            locs_err.contains("concerns[0].locations[1] 'side' must be 'PARENT' or 'REVISION'")
+        );
     }
 
     #[test]
@@ -6645,6 +6733,7 @@ mod tests {
             "execution-flow",
             "resources",
             "locking",
+            "performance",
             "hardware",
         ] {
             let def = analysis_stage_by_name(other_name).expect(other_name);
@@ -6657,6 +6746,12 @@ mod tests {
                 "{other_name} must not receive <kernel_threat_model>"
             );
             assert!(!other_rendered.contains("{{kernel_threat_model_section}}"));
+            if other_name == "performance" {
+                assert!(
+                    other_rendered.contains("Performance & Scalability Review Guide"),
+                    "performance stage must embed performance.md"
+                );
+            }
         }
     }
 
@@ -6786,5 +6881,49 @@ mod tests {
         let extra_guides = extra_prompt_paths_for_state(&state, analysis_stage_by_name);
         assert!(extra_guides.contains(&std::path::PathBuf::from("callstack.md")));
         assert!(extra_guides.contains(&std::path::PathBuf::from("locking.md")));
+        assert!(extra_guides.contains(&std::path::PathBuf::from("performance.md")));
+        assert!(!extra_guides.contains(&std::path::PathBuf::from("subsystem/performance.md")));
+        assert!(!extra_guides.contains(&std::path::PathBuf::from("patterns/performance.md")));
+    }
+
+    #[test]
+    fn test_performance_stage_integrates_across_local_and_daemon_modes() {
+        assert_eq!(
+            crate::workflows::stage_short_label(crate::project::ProjectId::Linux, "performance"),
+            Some("Performance")
+        );
+        assert!(crate::workflows::is_counted_stage(
+            crate::project::ProjectId::Linux,
+            "performance"
+        ));
+        assert_eq!(
+            crate::workflows::planned_stages_from(
+                crate::project::ProjectId::Linux,
+                &["performance"]
+            ),
+            vec![
+                "performance",
+                "deduplication",
+                "verification",
+                "post-verification",
+                "report",
+            ]
+        );
+
+        let manual_state = LinuxPatchReviewState {
+            project: "linux".to_string(),
+            manual_stages: Some(vec!["performance".to_string()]),
+            ..Default::default()
+        };
+        let stages = resolve_analysis_stages_with_options(&manual_state, 10, 0.0);
+        assert_eq!(stages.len(), 1);
+        assert_eq!(stages[0].name(), "performance");
+
+        let perf_items = vec![json!({
+            "stage": "performance",
+            "description": "cacheline false sharing"
+        })];
+        let extra = extra_prompt_paths_for_items(&[], &perf_items, analysis_stage_by_name);
+        assert_eq!(extra, vec![std::path::PathBuf::from("performance.md")]);
     }
 }

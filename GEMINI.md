@@ -6,7 +6,7 @@ You're an expert Software Engineer with deep knowledge of Rust, Distributed Syst
 - Sign all commits using the user's git configuration. Every commit **MUST** include a `Signed-off-by` line (e.g., using `git commit -s` which automatically uses the user's `user.name` and `user.email`). **NO EXCEPTIONS.** Do not use placeholder names or any other default unless explicitly configured in git.
 - Make sure no lines in the commit message exceed 72 characters. Hard-wrap the commit message body to enforce this length (URLs and quoted log lines that cannot be wrapped are the only exceptions).
 - **Never** use backticks to quote any code, functions and variables names, etc. in the commit message.
-- Only standard git trailers belong in a commit message (`Signed-off-by`, `Fixes`, human `Co-authored-by`, `Link`); never emit tool-generated metadata tags or `Assisted-by:` / AI attribution trailers (what tools were used does not matter — the human signing off holds full responsibility and must never share or delegate it to an LLM).
+- Only standard git trailers belong in a commit message (`Signed-off-by`, `Fixes`, human `Co-authored-by`, `Closes`, `Link`); never emit tool-generated metadata tags or `Assisted-by:` / AI attribution trailers (what tools were used does not matter — the human signing off holds full responsibility and must never share or delegate it to an LLM).
 - When a commit repairs a defect introduced by an identifiable earlier commit on `main`, add a Linux-style `Fixes:` trailer naming that commit: `Fixes: <12-char sha> ("<subject>")`, generated with `git log -1 --format='Fixes: %h ("%s")' --abbrev=12 <sha>`. Identify the introducing commit with `git blame` or `git log -S`; if it cannot be identified with confidence, omit the trailer rather than guess. If the defect is also tracked as a Sashiko bug, add a second line `Fixes: <project>-<uuid>`. Trailers form one block at the end of the message, immediately before `Signed-off-by`.
 - Never start a new task with a non-clean git status.
 - Make sure to not commit any logs or temporary files. Before committing, run `make check-pr`: it verifies `Signed-off-by` on the commit range (`RANGE=HEAD~1..HEAD` by default), runs `yamllint` only when YAML files changed, and runs `fmt`, `clippy` across feature profiles, and the tests only when Rust or Cargo files changed.
@@ -57,7 +57,7 @@ Sashiko reviews changes to its own repository using the `--project sashiko` prof
 - `benchmark.rs`: Built-in benchmark runner, per-run database/artifact preservation, and structured AI judge telemetry (`#[cfg(feature = "server")]`).
 - `worker/`: Background workers (`bug_worker.rs`, `email.rs`, `forge.rs`, `patchwork.rs`, `repack.rs`, `sync.rs`, `prefetch.rs`, `prompts.rs`).
 - `workflow/`: Core state-machine LLM workflow engine.
-- `workflows/`: Declarative review, bug, and scan pipelines per project (`linux_patch_review.rs`, `linux_bug.rs`, `linux_scan.rs`, `sashiko_patch_review.rs`, `gcc_patch_review.rs`, `qemu_patch_review.rs`, `zephyr_patch_review.rs`), prior-version feedback auditing (`prior_feedback.rs`), shared security/normalization helpers (`guard.rs`), and the review-map lineage builder (`review_map.rs`).
+- `workflows/`: Declarative review, bug, and scan pipelines per project (`linux_patch_review.rs`, `linux_bug.rs`, `linux_scan.rs`, `sashiko_patch_review.rs`, `gcc_patch_review.rs`, `qemu_patch_review.rs`, `zephyr_patch_review.rs`, `e2fsprogs_patch_review.rs`, `llvm_patch_review.rs`, `binutils_gdb_patch_review.rs`), prior-version feedback auditing (`prior_feedback.rs`), shared security/normalization helpers (`guard.rs`), and the review-map lineage builder (`review_map.rs`).
 - `authority.rs` & `prior_context.rs`: Programmatic contributor social score engine (`ContributorAuthority`) and transport-agnostic ancestor feedback context (`PriorVersionContext`).
 - `toolbox/`: Agent tools for inspecting git repositories and worktrees.
 - `ai/`: LLM provider integrations, session runner, and response caching.
@@ -75,7 +75,7 @@ Sashiko reviews changes to its own repository using the `--project sashiko` prof
 - `api.rs`: Shared HTTP protocol request/response types (unconditional).
 - `server.rs`: Axum HTTP API server handlers (`#[cfg(feature = "server")]`).
 - `settings.rs`: Application settings and ACL configuration.
-- `project.rs` & `prompt_bundle.rs`: Target project profiles (`linux`, `sashiko`, `gcc`, `qemu`, `zephyr`) and prompt bundle loading.
+- `project.rs` & `prompt_bundle.rs`: Target project profiles (`linux`, `sashiko`, `gcc`, `qemu`, `zephyr`, `e2fsprogs`, `llvm`, `binutils-gdb`) and prompt bundle loading.
 - `events.rs`, `metrics.rs`, `logging.rs`, `compression.rs`, `utils.rs`: Internal event bus, metrics, logging, and utilities.
 
 ## Cargo Feature Profiles
@@ -91,6 +91,9 @@ Sashiko reviews changes to its own repository using the `--project sashiko` prof
 - `projects/sashiko/prompts/`: First-party review prompts for reviewing Sashiko itself (`--project sashiko`): review procedures (`*.md`), maintainer notes (`projects/sashiko/prompts/maintainers/`), and code notes (`notes/`).
 - `projects/qemu/prompts/`: QEMU pilot review prompts (`--project qemu`): review procedures (`*.md`) and maintainer notes (`maintainers/`); generated code notes (`notes/`) are not produced for QEMU yet.
 - `projects/zephyr/prompts/`: Zephyr RTOS pilot review prompts (`--project zephyr`), laid out like the QEMU prompts; each rule cites the Zephyr document or source file it comes from. See `docs/zephyr-review.md`.
+- `projects/e2fsprogs/prompts/`: The e2fsprogs review prompts (`--project e2fsprogs`): review procedures (`*.md`), maintainer notes (`maintainers/`), and code notes profile (`notes/`).
+- `projects/llvm/prompts/`: LLVM/clang review prompts (`--project llvm`): review procedures (`*.md`) and maintainer notes (`maintainers/`); generated code notes (`notes/`) are not produced yet.
+- `projects/binutils-gdb/prompts/`: binutils and GDB review prompts (`--project binutils-gdb`): review procedures (`*.md`) and maintainer notes for bfd, opcodes, gas, ld, binutils, gdb, gdbserver and sim.
 - `static/`: Web UI assets (`static/index.html`, images).
 - `docs/`: User and operator documentation (`configuration.md`, `daemon.md`, `sashiko-cli.md`, `llm-providers.md`, `benchmarking.md`, `zephyr-review.md`, forge setup guides).
 - `designs/`: Architecture and design documents.
@@ -106,8 +109,12 @@ See `docs/benchmarking.md` for full setup and CLI options (`sashiko [--project <
 - `benchmark_missed.json` (upstream fixes for bugs missed by Sashiko after public launch)
 - `benchmark_kvm_arm64.json` (97 checked KVM/arm64 bugs fixed in 2026)
 - `benchmark_arm64.json` (62 checked arm64 core bugs fixed in 2026)
+- `benchmark_performance.json` (40 entries: 20 Linux performance regressions + 20 soak-verified `expect_clean` neutral commits)
 - `benchmark_preexisting.json` (known Linux bugs for testing the pre-existing bug pipeline)
 - `benchmark_versioned.json` (53 multi-version LKML patchset stories testing prior-version feedback verification, attribution, and suppression)
+
+The QEMU project has its own suite in `projects/qemu/benchmarks/`:
+- `benchmark_riscv.json` (80 checked RISC-V bugs fixed in 2025-2026)
 
 # LLM Workflow Design
 

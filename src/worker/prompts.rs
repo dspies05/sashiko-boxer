@@ -54,14 +54,23 @@ impl ClassifyAiError for ReviewError {
 
 use crate::project::ProjectId;
 use crate::workflow::{WorkflowEngine, WorkflowEnv, WorkflowEvent};
+use crate::workflows::binutils_gdb_patch_review::{
+    binutils_gdb_system_prompt, build_binutils_gdb_patch_review_workflow_with_effort,
+};
 use crate::workflows::boxer_patch_review::{
     boxer_system_prompt, build_boxer_patch_review_workflow_with_effort,
+};
+use crate::workflows::e2fsprogs_patch_review::{
+    build_e2fsprogs_patch_review_workflow_with_effort, e2fsprogs_system_prompt,
 };
 use crate::workflows::gcc_patch_review::{
     build_gcc_patch_review_workflow_with_effort, gcc_system_prompt,
 };
 use crate::workflows::linux_patch_review::{
     LinuxPatchReviewState, build_linux_patch_review_workflow_with_effort, linux_system_prompt,
+};
+use crate::workflows::llvm_patch_review::{
+    build_llvm_patch_review_workflow_with_effort, llvm_system_prompt,
 };
 use crate::workflows::qemu_patch_review::{
     build_qemu_patch_review_workflow_with_effort, qemu_system_prompt,
@@ -429,6 +438,9 @@ impl Worker {
             | ProjectId::Gcc
             | ProjectId::Qemu
             | ProjectId::Zephyr
+            | ProjectId::E2fsprogs
+            | ProjectId::Llvm
+            | ProjectId::BinutilsGdb
             | ProjectId::Boxer => build_follow_up_series_context(
                 self.series_range.as_deref(),
                 &patchset,
@@ -530,6 +542,9 @@ impl Worker {
                 ProjectId::Gcc => gcc_system_prompt(true),
                 ProjectId::Qemu => qemu_system_prompt(true),
                 ProjectId::Zephyr => zephyr_system_prompt(true),
+                ProjectId::E2fsprogs => e2fsprogs_system_prompt(true),
+                ProjectId::Llvm => llvm_system_prompt(true),
+                ProjectId::BinutilsGdb => binutils_gdb_system_prompt(true),
                 ProjectId::Boxer => boxer_system_prompt(true),
             };
             let rendered_sys = sys_template.render_for_log(&state);
@@ -565,6 +580,21 @@ impl Worker {
                 self.effort,
             ),
             ProjectId::Zephyr => build_zephyr_patch_review_workflow_with_effort(
+                self.max_interactions,
+                self.temperature,
+                self.effort,
+            ),
+            ProjectId::E2fsprogs => build_e2fsprogs_patch_review_workflow_with_effort(
+                self.max_interactions,
+                self.temperature,
+                self.effort,
+            ),
+            ProjectId::Llvm => build_llvm_patch_review_workflow_with_effort(
+                self.max_interactions,
+                self.temperature,
+                self.effort,
+            ),
+            ProjectId::BinutilsGdb => build_binutils_gdb_patch_review_workflow_with_effort(
                 self.max_interactions,
                 self.temperature,
                 self.effort,
@@ -697,6 +727,14 @@ impl Worker {
             state.all_dismissed_concerns.clone()
         };
         let dismissed_concerns_count = dismissed_concerns.len();
+        let failed_stages: Vec<Value> = outcome
+            .stage_runs
+            .iter()
+            .filter_map(|r| {
+                let error = r.error.as_ref()?;
+                Some(json!({"stage": r.name, "error": error}))
+            })
+            .collect();
 
         let review_inline = if state.review_inline.is_empty() && !self.skip_report {
             "No issues found.".to_string()
@@ -716,6 +754,7 @@ impl Worker {
             "fixes": state.fixes,
             "concerns_count": concerns_count,
             "dismissed_concerns_count": dismissed_concerns_count,
+            "failed_stages": failed_stages,
             "review_map": review_map,
         });
 
